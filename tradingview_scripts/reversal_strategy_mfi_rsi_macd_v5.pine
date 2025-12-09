@@ -1,0 +1,326 @@
+// This source code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © QUANTAXIS Reversal Strategy - MFI+RSI+MACD Multi-Signal System
+//@version=5
+
+strategy("Reversal Strategy (MFI+RSI+MACD)", 
+    overlay=true, 
+    default_qty_type=strategy.percent_of_equity,
+    default_qty_value=10,
+    currency=currency.USD,
+    commission_type=strategy.commission.percent,
+    commission_value=0.05)
+
+// ============================================================================
+// INPUT PARAMETERS
+// ============================================================================
+
+// Strategy Parameters
+var_qty = input.float(100, "Position Size (%)", minval=1, maxval=100, group="Strategy Settings")
+risk_reward_ratio = input.float(1.5, "Risk/Reward Ratio (Min)", minval=0.5, maxval=5, step=0.1, group="Strategy Settings")
+max_open_trades = input.int(1, "Max Open Trades", minval=1, maxval=10, group="Strategy Settings")
+
+// MFI+RSI Parameters
+mfi_length = input.int(14, "MFI Period", minval=2, maxval=50, group="MFI+RSI Settings")
+mfi_smooth = input.int(3, "MFI Smooth", minval=1, maxval=10, group="MFI+RSI Settings")
+rsi_length = input.int(14, "RSI Period", minval=2, maxval=50, group="MFI+RSI Settings")
+mfi_rsi_quant_step = input.float(1.0, "MFI+RSI Quantization Step", minval=0.1, maxval=5.0, group="MFI+RSI Settings")
+mfi_rsi_overbought = input.float(40, "MFI+RSI Overbought Level", minval=0, maxval=100, group="MFI+RSI Settings")
+mfi_rsi_oversold = input.float(-40, "MFI+RSI Oversold Level", minval=-100, maxval=0, group="MFI+RSI Settings")
+pivot_lookback_left = input.int(5, "Pivot Lookback Left (L)", minval=1, maxval=20, group="MFI+RSI Settings")
+pivot_lookback_right = input.int(5, "Pivot Lookback Right (R)", minval=1, maxval=20, group="MFI+RSI Settings")
+zone_filter_enabled = input.bool(true, "Use Zone Filter (Extreme Values Only)", group="MFI+RSI Settings")
+
+// MACD Parameters
+macd_fast = input.int(8, "MACD Fast Period", minval=2, maxval=50, group="MACD Settings")
+macd_slow = input.int(17, "MACD Slow Period", minval=2, maxval=50, group="MACD Settings")
+macd_signal = input.int(9, "MACD Signal Period", minval=2, maxval=50, group="MACD Settings")
+
+// Exit Parameters
+stoploss_points = input.int(50, "Stop Loss (points) - if no pivot", minval=1, maxval=500, group="Exit Settings")
+use_trailing_stop = input.bool(false, "Use Trailing Stop", group="Exit Settings")
+trailing_stop_percent = input.float(2.0, "Trailing Stop (%)", minval=0.1, maxval=10.0, group="Exit Settings")
+
+// Visual Parameters
+show_signals = input.bool(true, "Show Signals", group="Visualization")
+show_pivots = input.bool(true, "Show Pivot Points", group="Visualization")
+show_rr_lines = input.bool(true, "Show R/R Lines", group="Visualization")
+
+// ============================================================================
+// MFI CALCULATION
+// ============================================================================
+
+mfi(length, smooth) =>
+    tp = (high + low + close) / 3
+    pmf = ta.sum(volume * (tp > ta.delay(tp, 1) ? 1 : -1), length)
+    mfi_raw = ta.smooth(pmf / ta.sum(volume, length), smooth)
+    mfi_raw
+
+// ============================================================================
+// RSI CALCULATION
+// ============================================================================
+
+rsi_value = ta.rsi(close, rsi_length)
+
+// ============================================================================
+// MFI+RSI RESONANCE AND DIVERGENCE DETECTION
+// ============================================================================
+
+mfi_raw = mfi(mfi_length, mfi_smooth)
+
+// Quantize values for resonance detection
+quantize(value, step) =>
+    math.round(value / step) * step
+
+mfi_quantized = quantize(mfi_raw * 100, mfi_rsi_quant_step)
+rsi_quantized = quantize(rsi_value, mfi_rsi_quant_step)
+
+// Detect bullish divergence resonance
+bull_div_resonance = false
+bear_div_resonance = false
+
+if zone_filter_enabled
+    // Only detect in extreme zones
+    bull_div_resonance := mfi_quantized < mfi_rsi_oversold and rsi_quantized < mfi_rsi_oversold and close < ta.lowest(close, pivot_lookback_left) and close > ta.delay(close, 1)
+    bear_div_resonance := mfi_quantized > mfi_rsi_overbought and rsi_quantized > mfi_rsi_overbought and close > ta.highest(close, pivot_lookback_left) and close < ta.delay(close, 1)
+else
+    bull_div_resonance := mfi_quantized < mfi_rsi_oversold and rsi_quantized < mfi_rsi_oversold
+    bear_div_resonance := mfi_quantized > mfi_rsi_overbought and rsi_quantized > mfi_rsi_overbought
+
+// ============================================================================
+// MACD CALCULATION
+// ============================================================================
+
+macd_line = ta.ema(close, macd_fast) - ta.ema(close, macd_slow)
+macd_signal_line = ta.ema(macd_line, macd_signal)
+macd_histogram = macd_line - macd_signal_line
+
+// MACD Overbought/Oversold Detection
+is_overbought = macd_line > macd_signal_line and macd_histogram > ta.highest(macd_histogram, 20) * 0.8
+is_oversold = macd_line < macd_signal_line and macd_histogram < ta.lowest(macd_histogram, 20) * 0.8
+
+// ============================================================================
+// PIVOT POINT DETECTION
+// ============================================================================
+
+// Find pivot high (local maximum)
+pivot_high(src, left, right) =>
+    mid_bar = bar_index - right
+    is_pivot = true
+    if mid_bar < left
+        is_pivot := false
+    else
+        for i = 1 to left
+            if src[i + right] <= src[right]
+                is_pivot := false
+                break
+        for i = 1 to right
+            if src[i] <= src[right]
+                is_pivot := false
+                break
+    is_pivot ? src[right] : na
+
+// Find pivot low (local minimum)
+pivot_low(src, left, right) =>
+    mid_bar = bar_index - right
+    is_pivot = true
+    if mid_bar < left
+        is_pivot := false
+    else
+        for i = 1 to left
+            if src[i + right] >= src[right]
+                is_pivot := false
+                break
+        for i = 1 to right
+            if src[i] >= src[right]
+                is_pivot := false
+                break
+    is_pivot ? src[right] : na
+
+// Get the most recent pivot high and low
+ph = pivot_high(high, pivot_lookback_left, pivot_lookback_right)
+pl = pivot_low(low, pivot_lookback_left, pivot_lookback_right)
+
+// Track the most recent pivot values
+var last_pivot_high = 0.0
+var last_pivot_low = 0.0
+
+if not na(ph)
+    last_pivot_high := ph
+if not na(pl)
+    last_pivot_low := pl
+
+// ============================================================================
+// ENTRY LOGIC
+// ============================================================================
+
+// Long Entry Conditions
+long_signal = bull_div_resonance or is_oversold
+long_candle_confirm = close > ta.delay(close, 1)
+long_valid = long_signal and long_candle_confirm
+
+// Short Entry Conditions
+short_signal = bear_div_resonance or is_overbought
+short_candle_confirm = close < ta.delay(close, 1)
+short_valid = short_signal and short_candle_confirm
+
+// ============================================================================
+// RISK/REWARD RATIO CALCULATION
+// ============================================================================
+
+// For Long: entry price is close, target is last_pivot_high + RR distance, stop is last_pivot_low
+calculate_long_rr() =>
+    entry_price = close
+    stop_loss = last_pivot_low > 0 ? last_pivot_low : entry_price - (stoploss_points * syminfo.mintick)
+    
+    // Calculate the distance from entry to stop
+    stop_distance = entry_price - stop_loss
+    
+    if stop_distance <= 0
+        [na, na, na]
+    else
+        // Target price such that RR ratio is met
+        // RR = profit / loss > risk_reward_ratio
+        // profit = target - entry
+        // loss = entry - stop
+        // (target - entry) / (entry - stop) > risk_reward_ratio
+        // target = entry + (entry - stop) * risk_reward_ratio
+        target_price = entry_price + stop_distance * risk_reward_ratio
+        
+        rr_value = stop_distance > 0 ? (target_price - entry_price) / stop_distance : 0
+        [target_price, stop_loss, rr_value]
+
+// For Short: entry price is close, target is last_pivot_low - RR distance, stop is last_pivot_high
+calculate_short_rr() =>
+    entry_price = close
+    stop_loss = last_pivot_high > 0 ? last_pivot_high : entry_price + (stoploss_points * syminfo.mintick)
+    
+    // Calculate the distance from entry to stop
+    stop_distance = stop_loss - entry_price
+    
+    if stop_distance <= 0
+        [na, na, na]
+    else
+        // Target price such that RR ratio is met
+        target_price = entry_price - stop_distance * risk_reward_ratio
+        
+        rr_value = stop_distance > 0 ? (entry_price - target_price) / stop_distance : 0
+        [target_price, stop_loss, rr_value]
+
+[long_target, long_stop, long_rr] = calculate_long_rr()
+[short_target, short_stop, short_rr] = calculate_short_rr()
+
+// Check if RR ratio is sufficient
+long_rr_valid = not na(long_rr) and long_rr >= risk_reward_ratio
+short_rr_valid = not na(short_rr) and short_rr >= risk_reward_ratio
+
+// Final entry conditions with RR check
+long_entry = long_valid and long_rr_valid
+short_entry = short_valid and short_rr_valid
+
+// ============================================================================
+// POSITION TRACKING
+// ============================================================================
+
+var long_entry_price = 0.0
+var short_entry_price = 0.0
+var long_stop_loss = 0.0
+var long_take_profit = 0.0
+var short_stop_loss = 0.0
+var short_take_profit = 0.0
+var long_entry_bar = 0
+var short_entry_bar = 0
+
+// ============================================================================
+// TRADE EXECUTION
+// ============================================================================
+
+// Count open positions
+num_long_positions = strategy.opentrades > 0 ? strategy.opentrades : 0
+
+// Execute Long Entry
+if long_entry and num_long_positions == 0
+    long_entry_price := close
+    long_stop_loss := long_stop
+    long_take_profit := long_target
+    long_entry_bar := bar_index
+    
+    strategy.entry("Long", strategy.long, qty=var_qty / 100, 
+        comment="Long Entry - RR: " + str.tostring(math.round(long_rr, 2)))
+    
+    if not na(long_take_profit)
+        strategy.exit("Long Exit TP", "Long", limit=long_take_profit)
+    if not na(long_stop_loss)
+        strategy.exit("Long Exit SL", "Long", stop=long_stop_loss)
+
+// Execute Short Entry
+if short_entry and num_long_positions == 0
+    short_entry_price := close
+    short_stop_loss := short_stop
+    short_take_profit := short_target
+    short_entry_bar := bar_index
+    
+    strategy.entry("Short", strategy.short, qty=var_qty / 100,
+        comment="Short Entry - RR: " + str.tostring(math.round(short_rr, 2)))
+    
+    if not na(short_take_profit)
+        strategy.exit("Short Exit TP", "Short", limit=short_take_profit)
+    if not na(short_stop_loss)
+        strategy.exit("Short Exit SL", "Short", stop=short_stop_loss)
+
+// ============================================================================
+// VISUALIZATION
+// ============================================================================
+
+// Plot Entry Signals
+if show_signals
+    // Long signal
+    plotshape(long_entry, title="Long Entry", style=shape.triangleup, location=location.belowbar, 
+        color=color.new(color.green, 0), size=size.small, text="BUY")
+    
+    // Short signal
+    plotshape(short_entry, title="Short Entry", style=shape.triangledown, location=location.abovebar,
+        color=color.new(color.red, 0), size=size.small, text="SELL")
+
+// Plot Entry Price, Stop Loss, and Take Profit
+if show_rr_lines
+    // Long entry
+    if strategy.position_size > 0
+        plot(long_entry_price, title="Long Entry", color=color.new(color.green, 50), linewidth=2)
+        plot(long_stop_loss, title="Long Stop Loss", color=color.new(color.red, 50), linewidth=2, style=plot.style_dashed)
+        plot(long_take_profit, title="Long Take Profit", color=color.new(color.blue, 50), linewidth=2, style=plot.style_dashed)
+    
+    // Short entry
+    if strategy.position_size < 0
+        plot(short_entry_price, title="Short Entry", color=color.new(color.red, 50), linewidth=2)
+        plot(short_stop_loss, title="Short Stop Loss", color=color.new(color.green, 50), linewidth=2, style=plot.style_dashed)
+        plot(short_take_profit, title="Short Take Profit", color=color.new(color.blue, 50), linewidth=2, style=plot.style_dashed)
+
+// Plot Pivot Points
+if show_pivots
+    plot(last_pivot_high > 0 ? last_pivot_high : na, title="Last Pivot High", 
+        color=color.new(color.orange, 50), linewidth=1, style=plot.style_stepline)
+    plot(last_pivot_low > 0 ? last_pivot_low : na, title="Last Pivot Low", 
+        color=color.new(color.purple, 50), linewidth=1, style=plot.style_stepline)
+
+// Highlight signal bars
+bgcolor(long_entry ? color.new(color.green, 80) : (short_entry ? color.new(color.red, 80) : na), 
+    title="Entry Signal Bar")
+
+// ============================================================================
+// INDICATOR PLOTS (for reference)
+// ============================================================================
+
+// Plot MFI+RSI combined indicator
+plot(mfi_quantized / 10, title="MFI Quantized", color=color.new(color.blue, 50), linewidth=1)
+plot(rsi_quantized, title="RSI Quantized", color=color.new(color.orange, 50), linewidth=1)
+
+// Plot MACD
+macd_col = macd_line >= macd_signal_line ? color.green : color.red
+plot(macd_histogram, title="MACD Histogram", color=color.new(macd_col, 50), style=plot.style_histogram)
+
+// ============================================================================
+// ALERTS
+// ============================================================================
+
+alertcondition(long_entry, title="Long Entry Signal", message="Long signal triggered - Check RR Ratio")
+alertcondition(short_entry, title="Short Entry Signal", message="Short signal triggered - Check RR Ratio")
