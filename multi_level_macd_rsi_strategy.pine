@@ -16,7 +16,10 @@ smallTimeframe = input.timeframe("15", "Small Timeframe (15M)")
 useRsiDivergence = input.bool(true, "Use RSI Divergence Filter")
 
 // Get Higher Timeframe Data
-[largeMacdLine, largeSignalLine, largeMacdHist, largeRsi, largeEma21, largeHigh, largeLow, largeClose] = request.security(syminfo.tickerid, largeTimeframe, [ta.macd(close, fastLen, slowLen, signalLen)[0], ta.macd(close, fastLen, slowLen, signalLen)[1], ta.macd(close, fastLen, slowLen, signalLen)[2], ta.rsi(close, rsiLen), ta.ema(close, ema21Len), high, low, close], lookahead=barmerge.lookahead_off)
+[largeMacdLine, largeSignalLine, largeMacdHist] = request.security(syminfo.tickerid, largeTimeframe, ta.macd(close, fastLen, slowLen, signalLen), lookahead=barmerge.lookahead_off)
+largeRsi = request.security(syminfo.tickerid, largeTimeframe, ta.rsi(close, rsiLen), lookahead=barmerge.lookahead_off)
+largeEma21 = request.security(syminfo.tickerid, largeTimeframe, ta.ema(close, ema21Len), lookahead=barmerge.lookahead_off)
+[largeHigh, largeLow, largeClose] = request.security(syminfo.tickerid, largeTimeframe, [high, low, close], lookahead=barmerge.lookahead_off)
 
 // Get Current Timeframe Data
 [smallRsi, smallClose, smallHigh, smallLow] = request.security(syminfo.tickerid, smallTimeframe, [ta.rsi(close, rsiLen), close, high, low], lookahead=barmerge.lookahead_off)
@@ -36,7 +39,11 @@ var float currentLow = na
 var bool highConfirmed = false
 var bool lowConfirmed = false
 
-if ta.change(largeTimeframe) != 0
+// Track higher timeframe bar changes using time
+var int lastLargeBarTime = na
+isNewLargeBar = na(lastLargeBarTime) or ta.change(time_close) % (timeframe.in_seconds(largeTimeframe) * 1000) == 0
+
+if isNewLargeBar
     prevHigh := currentHigh
     prevLow := currentLow
     currentHigh := largeHigh
