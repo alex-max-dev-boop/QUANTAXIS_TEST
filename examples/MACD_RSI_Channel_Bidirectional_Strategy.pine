@@ -1,0 +1,73 @@
+// This file is part of QUANTAXIS - A Quantitative Finance Framework
+// Licensed under the MIT License
+// @version=5
+strategy("MACD+RSI 通道双向策略", shorttitle="MACD_RSI_Channel", overlay=true, initial_capital=1000, currency=currency.USD, default_qty_type=strategy.percent_of_equity, default_qty_value=10, commission_type=strategy.commission.percent, commission_value=0.05)
+
+// 输入参数
+fast = input.int(8, title="MACD Fast", minval=1)
+slow = input.int(17, title="MACD Slow", minval=1)
+signal = input.int(9, title="MACD Signal", minval=1)
+rsi_len = input.int(14, title="RSI 长度", minval=1)
+channel_len = input.int(30, title="通道周期", minval=5, maxval=100)
+take_profit_pct = input.float(3.0, title="止盈 %", minval=0.5, maxval=10.0, step=0.1) / 100
+stop_loss_pct = input.float(2.0, title="止损 %", minval=0.5, maxval=5.0, step=0.1) / 100
+trade_direction = input.string("双向", title="交易方向", options=["双向", "仅做多", "仅做空"])
+
+// 计算指标
+[macd_line, signal_line, hist] = ta.macd(close, fast, slow, signal)
+rsi_val = ta.rsi(close, rsi_len)
+upper_channel = ta.highest(high, channel_len)
+lower_channel = ta.lowest(low, channel_len)
+mid_channel = (upper_channel + lower_channel) / 2
+
+// 多头条件
+long_condition = macd_line > signal_line and macd_line > 0 and rsi_val[1] > 40 and high > upper_channel
+
+// 空头条件
+short_condition = macd_line < signal_line and macd_line < 0 and rsi_val[1] < 60 and low < lower_channel
+
+// 入场逻辑
+if trade_direction != "仅做空" and long_condition
+    strategy.entry("多头", strategy.long)
+
+if trade_direction != "仅做多" and short_condition
+    strategy.entry("空头", strategy.short)
+
+// 出场逻辑
+long_take_profit = strategy.position_avg_price * (1 + take_profit_pct)
+long_stop_loss = strategy.position_avg_price * (1 - stop_loss_pct)
+short_take_profit = strategy.position_avg_price * (1 - take_profit_pct)
+short_stop_loss = strategy.position_avg_price * (1 + stop_loss_pct)
+
+if strategy.position_size > 0
+    strategy.exit("多头出场", "多头", limit=long_take_profit, stop=long_stop_loss)
+
+if strategy.position_size < 0
+    strategy.exit("空头出场", "空头", limit=short_take_profit, stop=short_stop_loss)
+
+// 绘制
+plot(upper_channel, title="上轨", color=color.new(color.blue, 0), linewidth=2)
+plot(lower_channel, title="下轨", color=color.new(color.blue, 0), linewidth=2)
+plot(mid_channel, title="中轨", color=color.new(color.gray, 70), linewidth=1, style=plot.style_line)
+
+// 信号标记
+plotshape(long_condition and trade_direction != "仅做空", title="买入信号", location=location.belowbar, color=color.new(color.green, 0), style=shape.triangleup, size=size.normal)
+plotshape(short_condition and trade_direction != "仅做多", title="卖出信号", location=location.abovebar, color=color.new(color.red, 0), style=shape.triangledown, size=size.normal)
+
+// MACD和RSI副图显示
+hline(50, title="RSI中线", color=color.gray, linestyle=hline.style_dotted)
+plot(rsi_val, title="RSI", color=color.new(color.purple, 0), linewidth=1)
+
+// 警报条件
+alertcondition(long_condition and trade_direction != "仅做空", title="多头信号", message="MACD+RSI 通道 多头信号触发")
+alertcondition(short_condition and trade_direction != "仅做空", title="空头信号", message="MACD+RSI 通道 空头信号触发")
+
+// 策略性能统计说明
+// 该策略将显示在TradingView的策略测试器标签页中，包括：
+// - 净利润和净亏损
+// - 盈利因子
+// - 胜率
+// - 最大回撤
+// - 交易次数统计
+// - 平均盈利/亏损
+// - 持仓时间统计
