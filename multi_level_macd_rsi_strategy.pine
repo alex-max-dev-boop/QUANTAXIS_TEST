@@ -1,0 +1,168 @@
+//@version=5
+strategy("Multi-Level MACD RSI Strategy", overlay=true, initial_capital=1000, default_qty_type=strategy.percent_of_equity, default_qty_value=10, commission_type=strategy.commission.percent, commission_value=0.05)
+
+// Input Parameters
+fastLen = input.int(12, "MACD Fast Length", minval=1)
+slowLen = input.int(26, "MACD Slow Length", minval=1)
+signalLen = input.int(9, "MACD Signal Length", minval=1)
+rsiLen = input.int(14, "RSI Length", minval=1)
+rsiOverbought = input.int(60, "RSI Overbought Level", minval=50, maxval=100)
+rsiOversold = input.int(40, "RSI Oversold Level", maxval=50, minval=0)
+ema21Len = input.int(21, "EMA Length", minval=1)
+riskRewardRatio = input.float(1.5, "Min Risk/Reward Ratio", minval=0.1, step=0.1)
+stopLossMultiplier = input.float(1.5, "Stop Loss Multiplier", minval=0.1, step=0.1)
+largeTimeframe = input.timeframe("240", "Large Timeframe (4H)")
+smallTimeframe = input.timeframe("15", "Small Timeframe (15M)")
+useRsiDivergence = input.bool(true, "Use RSI Divergence Filter")
+
+// Get Higher Timeframe Data
+[largeMacdLine, largeSignalLine, largeMacdHist] = request.security(syminfo.tickerid, largeTimeframe, ta.macd(close, fastLen, slowLen, signalLen), lookahead=barmerge.lookahead_off)
+largeRsi = request.security(syminfo.tickerid, largeTimeframe, ta.rsi(close, rsiLen), lookahead=barmerge.lookahead_off)
+largeEma21 = request.security(syminfo.tickerid, largeTimeframe, ta.ema(close, ema21Len), lookahead=barmerge.lookahead_off)
+[largeHigh, largeLow, largeClose] = request.security(syminfo.tickerid, largeTimeframe, [high, low, close], lookahead=barmerge.lookahead_off)
+
+// Get Current Timeframe Data
+[smallRsi, smallClose, smallHigh, smallLow] = request.security(syminfo.tickerid, smallTimeframe, [ta.rsi(close, rsiLen), close, high, low], lookahead=barmerge.lookahead_off)
+
+// Calculate Current Timeframe EMA
+ema21 = ta.ema(close, ema21Len)
+
+// Determine Trend Direction from Large Timeframe
+trendUp = largeMacdLine > largeSignalLine
+trendDown = largeMacdLine < largeSignalLine
+
+// Find Previous High and Low
+var float prevHigh = na
+var float prevLow = na
+var float currentHigh = na
+var float currentLow = na
+var bool highConfirmed = false
+var bool lowConfirmed = false
+
+// Track higher timeframe bar changes using time
+var int lastLargeBarTime = na
+isNewLargeBar = na(lastLargeBarTime) or ta.change(time_close) % (timeframe.in_seconds(largeTimeframe) * 1000) == 0
+
+if isNewLargeBar
+    prevHigh := currentHigh
+    prevLow := currentLow
+    currentHigh := largeHigh
+    currentLow := largeLow
+    highConfirmed := false
+    lowConfirmed := false
+else
+    currentHigh := math.max(currentHigh, largeHigh)
+    currentLow := math.min(currentLow, largeLow)
+
+// RSI Divergence Detection
+rsiHigherHigh = smallRsi > smallRsi[1] and smallRsi[1] > smallRsi[2]
+rslLowerLow = smallRsi < smallRsi[1] and smallRsi[1] < smallRsi[2]
+priceHigherHigh = close > close[1] and close[1] > close[2]
+priceLowerLow = close < close[1] and close[1] < close[2]
+bullishDivergence = useRsiDivergence and rslLowerLow and priceLowerLow and smallRsi < rsiOversold
+bearishDivergence = useRsiDivergence and rsiHigherHigh and priceHigherHigh and smallRsi > rsiOverbought
+
+// Entry Conditions
+bullishCondition = trendUp and smallRsi < rsiOversold and close > ema21 and (useRsiDivergence ? bullishDivergence : true)
+bearishCondition = trendDown and smallRsi > rsiOverbought and close < ema21 and (useRsiDivergence ? bearishDivergence : true)
+
+// Risk/Reward Calculation
+longTarget = prevHigh
+shortTarget = prevLow
+longStopLoss = close - (stopLossMultiplier * (close - math.min(close, prevLow)))
+shortStopLoss = close + (stopLossMultiplier * (math.max(close, prevHigh) - close))
+longRiskReward = (longTarget - close) / (close - longStopLoss)
+shortRiskReward = (close - shortTarget) / (shortStopLoss - close)
+
+// Valid Entry with Risk/Reward Filter
+validLongEntry = bullishCondition and longRiskReward >= riskRewardRatio and not na(prevHigh)
+validShortEntry = bearishCondition and shortRiskReward >= riskRewardRatio and not na(prevLow)
+
+// Execute Orders
+if validLongEntry and strategy.position_size == 0
+    strategy.entry("Long", strategy.long, comment="Long Entry")
+    alert("Long Signal: " + str.tostring(close), alert.freq_once_per_bar)
+
+if validShortEntry and strategy.position_size == 0
+    strategy.entry("Short", strategy.short, comment="Short Entry")
+    alert("Short Signal: " + str.tostring(close), alert.freq_once_per_bar)
+
+// Exit Conditions
+longExitCondition = close > longTarget or close < longStopLoss
+shortExitCondition = close < shortTarget or close > shortStopLoss
+
+if strategy.position_size > 0 and longExitCondition
+    strategy.close("Long", comment="Long Exit: " + (close > longTarget ? "TP" : "SL"))
+
+if strategy.position_size < 0 and shortExitCondition
+    strategy.close("Short", comment="Short Exit: " + (close < shortTarget ? "TP" : "SL"))
+
+// Plotting
+plot(ema21, "EMA21", color=color.new(color.blue, 0), linewidth=2)
+plotshape(series=validLongEntry, location=location.belowbar, color=color.new(color.green, 0), style=shape.triangleup, size=size.small, title="Long Signal", text="L")
+plotshape(series=validShortEntry, location=location.abovebar, color=color.new(color.red, 0), style=shape.triangledown, size=size.small, title="Short Signal", text="S")
+
+// Background Coloring for Trend
+bgcolor(trendUp ? color.new(color.green, 90) : trendDown ? color.new(color.red, 90) : na, title="Trend Background")
+
+// Risk/Reward Labels
+var table riskTable = table.new(position.top_right, 2, 2, bgcolor=color.new(color.black, 50))
+if barstate.islast
+    table.cell(riskTable, 0, 0, "Long R/R:", text_color=color.white)
+    table.cell(riskTable, 1, 0, str.tostring(longRiskReward, format="#.##"), text_color=longRiskReward >= riskRewardRatio ? color.green : color.red)
+    table.cell(riskTable, 0, 1, "Short R/R:", text_color=color.white)
+    table.cell(riskTable, 1, 1, str.tostring(shortRiskReward, format="#.##"), text_color=shortRiskReward >= riskRewardRatio ? color.green : color.red)
+
+// Trading Statistics
+var int totalTrades = 0
+var int winningTrades = 0
+var float totalProfit = 0.0
+var float totalLoss = 0.0
+
+if strategy.closedtrades > strategy.closedtrades[1]
+    totalTrades += 1
+    lastProfit = strategy.closedtrades.profit(strategy.closedtrades - 1)
+    totalProfit += math.max(lastProfit, 0)
+    totalLoss += math.min(lastProfit, 0)
+    if lastProfit > 0
+        winningTrades += 1
+
+// Performance Metrics
+winRate = totalTrades > 0 ? (winningTrades / totalTrades) * 100 : 0
+avgWin = winningTrades > 0 ? totalProfit / winningTrades : 0
+avgLoss = totalTrades - winningTrades > 0 ? totalLoss / (totalTrades - winningTrades) : 0
+profitFactor = totalLoss != 0 ? totalProfit / math.abs(totalLoss) : na
+expectancy = totalTrades > 0 ? (totalProfit + totalLoss) / totalTrades : 0
+
+// Performance Table
+var table perfTable = table.new(position.bottom_right, 2, 6, bgcolor=color.new(color.black, 50))
+if barstate.islast
+    table.cell(perfTable, 0, 0, "Total Trades:", text_color=color.white)
+    table.cell(perfTable, 1, 0, str.tostring(totalTrades), text_color=color.white)
+    table.cell(perfTable, 0, 1, "Win Rate:", text_color=color.white)
+    table.cell(perfTable, 1, 1, str.tostring(winRate, format="#.##") + "%", text_color=winRate > 50 ? color.green : color.red)
+    table.cell(perfTable, 0, 2, "Avg Win:", text_color=color.white)
+    table.cell(perfTable, 1, 2, str.tostring(avgWin, format="#.##"), text_color=color.green)
+    table.cell(perfTable, 0, 3, "Avg Loss:", text_color=color.white)
+    table.cell(perfTable, 1, 3, str.tostring(avgLoss, format="#.##"), text_color=color.red)
+    table.cell(perfTable, 0, 4, "Profit Factor:", text_color=color.white)
+    table.cell(perfTable, 1, 4, str.tostring(profitFactor, format="#.##"), text_color=profitFactor > 1 ? color.green : color.red)
+    table.cell(perfTable, 0, 5, "Expectancy:", text_color=color.white)
+    table.cell(perfTable, 1, 5, str.tostring(expectancy, format="#.##"), text_color=expectancy > 0 ? color.green : color.red)
+
+// Alert Messages
+longAlert = validLongEntry and strategy.position_size == 0
+shortAlert = validShortEntry and strategy.position_size == 0
+
+alertcondition(condition=longAlert, title="Long Alert", message="Long Signal Detected - Price: {{close}}, Timeframe: {{interval}}")
+alertcondition(condition=shortAlert, title="Short Alert", message="Short Signal Detected - Price: {{close}}, Timeframe: {{interval}}")
+
+// Custom Log Message
+logMessage = "Time: " + str.tostring(year) + "-" + str.tostring(month) + "-" + str.tostring(day) + " " + str.tostring(hour) + ":" + str.tostring(minute) + " | Trend: " + (trendUp ? "BULLISH" : "BEARISH") + " | RSI: " + str.tostring(smallRsi, format="#.##") + " | Price: " + str.tostring(close, format="#.##") + " | Position: " + (strategy.position_size > 0 ? "LONG" : strategy.position_size < 0 ? "SHORT" : "FLAT")
+
+// Debug Plots
+plotchar(series=validLongEntry, char="L", location=location.belowbar, color=color.green, size=size.tiny)
+plotchar(series=validShortEntry, char="S", location=location.abovebar, color=color.red, size=size.tiny)
+
+// Position Line
+plot(series=strategy.position_size != 0 ? close : na, title="Position Line", color=color.new(color.orange, 0), style=plot.style_line, linewidth=3)
