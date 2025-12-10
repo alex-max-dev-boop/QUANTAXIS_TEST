@@ -1,0 +1,38 @@
+// This file is part of QUANTAXIS - A Quantitative Finance Framework
+// Licensed under the MIT License
+// @version=5
+indicator("MACD+RSI 通道指标", shorttitle="MACD_RSI_Ind", overlay=false)
+
+// 输入参数
+fast = input.int(8, title="MACD Fast", minval=1)
+slow = input.int(17, title="MACD Slow", minval=1)
+signal = input.int(9, title="MACD Signal", minval=1)
+rsi_len = input.int(14, title="RSI 长度", minval=1)
+channel_len = input.int(30, title="通道周期", minval=5, maxval=100)
+
+// 计算指标
+[macd_line, signal_line, hist] = ta.macd(close, fast, slow, signal)
+rsi_val = ta.rsi(close, rsi_len)
+upper_channel = ta.highest(high, channel_len)
+lower_channel = ta.lowest(low, channel_len)
+mid_channel = (upper_channel + lower_channel) / 2
+
+// MACD面板
+plot(macd_line, title="MACD线", color=color.new(color.blue, 0), linewidth=2)
+plot(signal_line, title="信号线", color=color.new(color.orange, 0), linewidth=1)
+plot(hist, title="柱状图", color=color.new(color.gray, 0), linewidth=1, style=plot.style_histogram)
+hline(0, title="零轴", color=color.gray, linestyle=hline.style_solid)
+
+// RSI面板
+hline(70, title="超买线", color=color.red, linestyle=hline.style_dashed)
+hline(30, title="超卖线", color=color.green, linestyle=hline.style_dashed)
+hline(50, title="中线", color=color.gray, linestyle=hline.style_dotted)
+plot(rsi_val, title="RSI", color=color.new(color.purple, 0), linewidth=2)
+
+// 通道突破信号（在当前图表上）
+long_condition = macd_line > signal_line and macd_line > 0 and rsi_val[1] > 40 and high > upper_channel
+short_condition = macd_line < signal_line and macd_line < 0 and rsi_val[1] < 60 and low < lower_channel
+
+// 警报条件
+alertcondition(long_condition, title="多头通道突破", message="价格突破上轨，MACD多头，RSI条件满足")
+alertcondition(short_condition, title="空头通道突破", message="价格突破下轨，MACD空头，RSI条件满足")
