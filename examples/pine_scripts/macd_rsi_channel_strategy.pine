@@ -1,0 +1,91 @@
+//@version=5
+strategy("MACD+RSI通道双向交易策略", overlay=true, initial_capital=1000, commission_value=0.05, default_qty_type=strategy.percent_of_equity, default_qty_value=100)
+
+// 输入参数
+macd_fast = input.int(8, title="MACD快线周期", minval=1)
+macd_slow = input.int(17, title="MACD慢线周期", minval=1)
+macd_signal = input.int(9, title="MACD信号线周期", minval=1)
+rsi_period = input.int(14, title="RSI周期", minval=1)
+channel_lookback = input.int(20, title="价格通道周期", minval=1)
+take_profit_pct = input.float(3.0, title="止盈百分比(%)", minval=0.1, maxval=20.0) / 100
+stop_loss_pct = input.float(2.0, title="止损百分比(%)", minval=0.1, maxval=20.0) / 100
+trade_direction = input.string("双向", title="交易方向", options=["仅多", "仅空", "双向"])
+
+// MACD计算
+[macd_line, signal_line, hist] = ta.macd(close, macd_fast, macd_slow, macd_signal)
+
+// RSI计算
+rsi_value = ta.rsi(close, rsi_period)
+rsi_prev = ta.rsi(close[1], rsi_period)
+
+// 价格通道计算
+channel_upper = ta.highest(high, channel_lookback)
+channel_lower = ta.lowest(low, channel_lookback)
+channel_middle = (channel_upper + channel_lower) / 2
+
+// 多头入场条件
+long_condition_1 = macd_line > signal_line
+long_condition_2 = macd_line > 0
+long_condition_3 = rsi_prev > 40
+long_condition_4 = high > channel_upper
+long_signal = long_condition_1 and long_condition_2 and long_condition_3 and long_condition_4
+
+// 空头入场条件
+short_condition_1 = macd_line < signal_line
+short_condition_2 = macd_line < 0
+short_condition_3 = rsi_prev < 60
+short_condition_4 = low < channel_lower
+short_signal = short_condition_1 and short_condition_2 and short_condition_3 and short_condition_4
+
+// 执行交易
+if (trade_direction == "双向" or trade_direction == "仅多") and long_signal and strategy.position_size == 0
+    strategy.entry("多头开仓", strategy.long)
+if (trade_direction == "双向" or trade_direction == "仅空") and short_signal and strategy.position_size == 0
+    strategy.entry("空头开仓", strategy.short)
+
+// 止盈止损设置
+if strategy.position_size > 0
+    strategy.exit("多头平仓", "多头开仓", limit=strategy.position_avg_price * (1 + take_profit_pct), stop=strategy.position_avg_price * (1 - stop_loss_pct))
+if strategy.position_size < 0
+    strategy.exit("空头平仓", "空头开仓", limit=strategy.position_avg_price * (1 - take_profit_pct), stop=strategy.position_avg_price * (1 + stop_loss_pct))
+
+// 绘制价格通道
+plot(channel_upper, color=color.red, title="通道上轨", linewidth=2)
+plot(channel_middle, color=color.gray, title="通道中线", linewidth=1)
+plot(channel_lower, color=color.green, title="通道下轨", linewidth=2)
+
+// 绘制交易信号
+plotshape(long_signal, style=shape.triangleup, location=location.belowbar, color=color.green, size=size.small, title="多头信号")
+plotshape(short_signal, style=shape.triangledown, location=location.abovebar, color=color.red, size=size.small, title="空头信号")
+
+// MACD指标窗口（副图）
+hline(0, "零轴", color=color.gray, linestyle=hline.style.dashed)
+plot(macd_line, color=color.blue, title="MACD快线", linewidth=2)
+plot(signal_line, color=color.orange, title="MACD信号线", linewidth=2)
+plot(hist, color=hist > 0 ? color.green : color.red, title="MACD柱", style=plot.style_columns)
+
+// RSI指标窗口（副图）
+hline(70, "RSI超买线", color=color.red, linestyle=hline.style.dashed)
+hline(30, "RSI超卖线", color=color.green, linestyle=hline.style.dashed)
+hline(50, "RSI中线", color=color.gray, linestyle=hline.style.dotted)
+plot(rsi_value, color=color.purple, title="RSI", linewidth=2)
+
+// 警报条件
+alertcondition(long_signal, title="多头交易信号", message="MACD+RSI通道策略触发多头信号")
+alertcondition(short_signal, title="空头交易信号", message="MACD+RSI通道策略触发空头信号")
+
+// 策略性能统计
+var table info_table = table.new(position.top_right, 2, 6, bgcolor=color.white, border_width=1)
+if barstate.islast
+    table.cell(info_table, 0, 0, "收益率", text_color=color.black)
+    table.cell(info_table, 1, 0, str.tostring(strategy.netprofit / strategy.initial_capital * 100, "#.##") + "%", text_color=strategy.netprofit >= 0 ? color.green : color.red)
+    table.cell(info_table, 0, 1, "最大回撤", text_color=color.black)
+    table.cell(info_table, 1, 1, str.tostring(strategy.max_drawdown / strategy.initial_capital * 100, "#.##") + "%", text_color=color.red)
+    table.cell(info_table, 0, 2, "胜率", text_color=color.black)
+    table.cell(info_table, 1, 2, str.tostring(strategy.wintrades / (strategy.wintrades + strategy.losstrades) * 100, "#.##") + "%", text_color=color.blue)
+    table.cell(info_table, 0, 3, "总交易次数", text_color=color.black)
+    table.cell(info_table, 1, 3, str.tostring(strategy.wintrades + strategy.losstrades), text_color=color.black)
+    table.cell(info_table, 0, 4, "盈利交易", text_color=color.black)
+    table.cell(info_table, 1, 4, str.tostring(strategy.wintrades), text_color=color.green)
+    table.cell(info_table, 0, 5, "亏损交易", text_color=color.black)
+    table.cell(info_table, 1, 5, str.tostring(strategy.losstrades), text_color=color.red)
