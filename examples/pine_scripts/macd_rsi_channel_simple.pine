@@ -1,0 +1,29 @@
+//@version=5
+strategy("MACD+RSI通道策略-简化版", overlay=true, initial_capital=1000, commission_value=0.05)
+
+// 参数
+fast=input(8,"快线"), slow=input(17,"慢线"), signal=input(9,"信号")
+rsi_len=input(14,"RSI周期"), ch_len=input(20,"通道周期")
+tp=input.float(3.0,"止盈%")/100, sl=input.float(2.0,"止损%")/100
+
+// 指标计算
+[macd, sig, hist]=ta.macd(close,fast,slow,signal)
+rsi=ta.rsi(close,rsi_len), rsi1=ta.rsi(close[1],rsi_len)
+up=ta.highest(high,ch_len), dn=ta.lowest(low,ch_len)
+
+// 信号条件
+long=macd>sig and macd>0 and rsi1>40 and high>up
+short=macd<sig and macd<0 and rsi1<60 and low<dn
+
+// 交易执行
+if long and strategy.position_size==0: strategy.entry("L",strategy.long)
+if short and strategy.position_size==0: strategy.entry("S",strategy.short)
+
+// 止盈止损
+if strategy.position_size>0: strategy.exit("LE","L",limit=strategy.position_avg_price*(1+tp),stop=strategy.position_avg_price*(1-sl))
+if strategy.position_size<0: strategy.exit("SE","S",limit=strategy.position_avg_price*(1-tp),stop=strategy.position_avg_price*(1+sl))
+
+// 绘图
+plot(up,"上轨",color.red), plot(dn,"下轨",color.green)
+plotshape(long,shape.triangleup,location.belowbar,color.green,size=size.small)
+plotshape(short,shape.triangledown,location.abovebar,color.red,size=size.small)
